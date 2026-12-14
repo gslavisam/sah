@@ -10,6 +10,8 @@ import { OnlineDuelModal } from './components/OnlineDuelModal';
 import { OnlineMatchBar } from './components/OnlineMatchBar';
 import { AccountModal } from './components/AccountModal';
 import { EvalBar } from './components/EvalBar';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+import { isMobileTouchDevice } from './hooks/usePWAInstall';
 import {
   AnalysisPanel,
   type AnalysisImageStatus,
@@ -302,8 +304,28 @@ export default function App() {
   const customLessonsRef = useRef<ChessAcademyLesson[]>(customLessons);
   customLessonsRef.current = customLessons;
   const [hasPlayedMoves, setHasPlayedMoves] = useState(false);
-  const [is2DMode, setIs2DMode] = useState(false);
+  const [is2DMode, setIs2DMode] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('wizard_chess_view_mode');
+      if (saved === '2d') return true;
+      if (saved === '3d') return false;
+    } catch {
+      // ignore storage errors
+    }
+    return isMobileTouchDevice();
+  });
   is2DModeRef.current = is2DMode;
+  const setExplicit2DMode = (updater: boolean | ((prev: boolean) => boolean)) => {
+    setIs2DMode((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      try {
+        localStorage.setItem('wizard_chess_view_mode', next ? '2d' : '3d');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
   const [isBoardEditorOpen, setIsBoardEditorOpen] = useState(false);
   const editorReturnTo3DRef = useRef(false);
   const skipNextResetGuidedHintRef = useRef(false);
@@ -388,6 +410,10 @@ export default function App() {
     if (initializedRef.current) return;
     initializedRef.current = true;
     initWizardChess();
+    const viewWindow = window as Window & {
+      wizardChess?: { set2DModeActive?: (active: boolean) => boolean };
+    };
+    viewWindow.wizardChess?.set2DModeActive?.(is2DModeRef.current);
     const pieceSetWindow = window as Window & { wizardChess?: { setPieceSet?: (id: PieceSetId) => boolean } };
     pieceSetWindow.wizardChess?.setPieceSet?.(selectedPieceSet);
     const aiWindow = window as Window & { wizardChess?: { setAIDifficulty?: (difficulty: AIDifficulty) => boolean } };
@@ -1938,7 +1964,7 @@ export default function App() {
           }
           editorReturnTo3DRef.current = false;
         } else if (is2DMode) {
-          setIs2DMode(false);
+          setExplicit2DMode(false);
         } else {
           setMobileSheetOpen(false);
         }
@@ -1954,7 +1980,7 @@ export default function App() {
       } else if (e.key === '2') {
         const allow2DToggle = !academyVisible || academyView === 'arena';
         if (!e.ctrlKey && !e.metaKey && !e.altKey && allow2DToggle && !pendingPromotion && !onlineModalOpen && !accountModalOpen && !isBoardEditorOpen && !isTypingTarget(e.target)) {
-          setIs2DMode((prev) => !prev);
+          setExplicit2DMode((prev) => !prev);
         }
       }
     };
@@ -2590,7 +2616,7 @@ export default function App() {
               aria-pressed={is2DMode}
               title="Prebaci u klasičnu 2D tablu (Prečica: 2)"
               onClick={() => {
-                setIs2DMode((prev) => !prev);
+                setExplicit2DMode((prev) => !prev);
                 setMobileSheetOpen(false);
               }}
             >
@@ -2629,6 +2655,8 @@ export default function App() {
               ⚔ {isOnlineMode ? `Online (${onlineSession.roomId})` : 'Online'}
             </button>
           </div>
+
+          <PWAInstallButton variant="hud" />
 
           {/* Desktop AI Persona Selector */}
           {!isOnlineMode && (
@@ -2954,6 +2982,10 @@ export default function App() {
           >
             👁 Sakrij [H]
           </button>
+          <PWAInstallButton
+            variant="dock"
+            onAfterAction={() => setMobileSheetOpen(false)}
+          />
         </div>
 
         {/* Mobile touch hint (hidden on desktop) */}
@@ -3051,7 +3083,7 @@ export default function App() {
           onArenaRetry={handleArenaRetryPuzzle}
           onArenaNext={handleArenaNextPuzzle}
           onLeaveArena={handleLeaveArena}
-          onToggleArena2D={() => setIs2DMode((prev) => !prev)}
+          onToggleArena2D={() => setExplicit2DMode((prev) => !prev)}
           onOpenTutorial={handleOpenTutorial}
           onSelectTutorialLesson={(id) => handleSelectTutorialLesson(id)}
           onPlayTutorialStep={handlePlayTutorialStep}
@@ -3105,7 +3137,7 @@ export default function App() {
         onClose={() => {
           setIsBoardEditorOpen(false);
           editorReturnTo3DRef.current = false;
-          setIs2DMode(false);
+          setExplicit2DMode(false);
         }}
         onUndoMove={handleUndoMove}
         onRequestPromotion={setPendingPromotion}
@@ -3165,6 +3197,8 @@ export default function App() {
           </div>
         </div>
       ) : null}
+
+      <OfflineIndicator />
     </>
   );
 }

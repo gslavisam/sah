@@ -1733,4 +1733,88 @@ test('EvalBar fallback evaluator and StockfishService resilience prevent frozen 
   }
 });
 
+test('PWA manifest, smart caching, mobile touch polish, and default 2D on mobile are wired', async () => {
+  const requiredAssets = [
+    'public/icon.svg',
+    'public/apple-touch-icon.png',
+    'public/pwa-192x192.png',
+    'public/pwa-512x512.png',
+    'public/pwa-maskable-512x512.png',
+  ];
+  for (const rel of requiredAssets) {
+    const stat = fs.statSync(path.join(ROOT, rel));
+    assert.ok(stat.size > 500, `${rel} must exist and be non-empty`);
+  }
+
+  const indexHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf-8');
+  const viteConfig = fs.readFileSync(path.join(ROOT, 'vite.config.ts'), 'utf-8');
+  const tsconfig = fs.readFileSync(path.join(ROOT, 'tsconfig.json'), 'utf-8');
+  const mainTsx = fs.readFileSync(path.join(ROOT, 'src/main.tsx'), 'utf-8');
+  const appTsx = fs.readFileSync(path.join(ROOT, 'src/App.tsx'), 'utf-8');
+  const cssSrc = fs.readFileSync(path.join(ROOT, 'src/styles.css'), 'utf-8');
+  const installBtnSrc = fs.readFileSync(path.join(ROOT, 'src/components/PWAInstallButton.tsx'), 'utf-8');
+
+  assert.ok(indexHtml.includes('viewport-fit=cover'));
+  assert.ok(indexHtml.includes('rel="apple-touch-icon" href="/apple-touch-icon.png"'));
+  assert.ok(indexHtml.includes('name="theme-color" content="#080a0f"'));
+  assert.ok(indexHtml.includes('name="apple-mobile-web-app-capable" content="yes"'));
+
+  assert.ok(viteConfig.includes("VitePWA("));
+  assert.ok(viteConfig.includes("short_name: 'WizardChess'"));
+  assert.ok(viteConfig.includes("display: 'standalone'"));
+  assert.ok(viteConfig.includes("stockfish/**/*.{js,wasm}"));
+  assert.ok(viteConfig.includes("wizard-chess-3d-assets"));
+  assert.ok(viteConfig.includes("enabled: true"));
+
+  assert.ok(tsconfig.includes('vite-plugin-pwa/client'));
+  assert.ok(mainTsx.includes("import { registerSW } from 'virtual:pwa-register'"));
+  assert.ok(appTsx.includes('isMobileTouchDevice()'));
+  assert.ok(appTsx.includes('wizard_chess_view_mode'));
+  assert.ok(appTsx.includes('<PWAInstallButton'));
+  assert.ok(appTsx.includes('<OfflineIndicator />'));
+  assert.ok(installBtnSrc.includes('usePWAInstall'));
+  assert.ok(installBtnSrc.includes('Offline režim'));
+  assert.ok(cssSrc.includes('overscroll-behavior: none;'));
+  assert.ok(cssSrc.includes('touch-action: manipulation;'));
+  assert.ok(cssSrc.includes('env(safe-area-inset-top'));
+
+  // Behavioral check for isMobileTouchDevice
+  const prevWindow = globalThis.window;
+  const prevNavigator = globalThis.navigator;
+  try {
+    const { isMobileTouchDevice } = await import(`../src/hooks/usePWAInstall.ts?t=${Date.now()}`);
+
+    globalThis.window = {
+      innerWidth: 1280,
+      matchMedia: () => ({ matches: false }),
+    };
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { maxTouchPoints: 0, userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' },
+      configurable: true,
+    });
+    assert.equal(isMobileTouchDevice(), false);
+
+    globalThis.window = {
+      innerWidth: 390,
+      matchMedia: (q) => ({ matches: q === '(pointer: coarse)' }),
+    };
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { maxTouchPoints: 5, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0)' },
+      configurable: true,
+    });
+    assert.equal(isMobileTouchDevice(), true);
+  } finally {
+    globalThis.window = prevWindow;
+    if (prevNavigator !== undefined) {
+      Object.defineProperty(globalThis, 'navigator', {
+        value: prevNavigator,
+        configurable: true,
+      });
+    } else {
+      delete globalThis.navigator;
+    }
+  }
+});
+
+
 

@@ -18,19 +18,22 @@
 }
 
 html, body, #root {
-  width: 100vw;
-  height: 100vh;
+  width: 100%;
+  height: 100dvh;
   overflow: hidden;
+  overscroll-behavior: none;
   background: var(--bg);
   color: var(--text);
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, serif;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
 }
 
 #canvas-container {
   position: fixed;
   inset: 0;
-  width: 100vw;
-  height: 100vh;
+  width: 100%;
+  height: 100dvh;
   z-index: 1;
 }
 
@@ -38,6 +41,7 @@ html, body, #root {
   display: block;
   width: 100% !important;
   height: 100% !important;
+  touch-action: none;
 }
 
 /* Floating Minimal Top HUD */
@@ -725,9 +729,9 @@ body.cinematic-ui-hidden .restore-ui-button {
 /* Mobile Responsive View Optimization */
 @media (max-width: 768px) {
   #hud-top {
-    top: 12px;
-    left: 12px;
-    right: 12px;
+    top: max(10px, env(safe-area-inset-top, 0px));
+    left: max(12px, env(safe-area-inset-left, 0px));
+    right: max(12px, env(safe-area-inset-right, 0px));
     z-index: 30;
     gap: 8px;
     flex-wrap: nowrap;
@@ -797,8 +801,8 @@ body.cinematic-ui-hidden .restore-ui-button {
   /* Controls trigger button in mobile top bar */
   .mobile-controls-trigger {
     position: fixed;
-    top: 12px;
-    right: 12px;
+    top: max(10px, env(safe-area-inset-top, 0px));
+    right: max(12px, env(safe-area-inset-right, 0px));
     z-index: 31;
     display: inline-flex;
     align-items: center;
@@ -3447,6 +3451,7 @@ body.academy-2d-open .chess-2d-backdrop {
   border-radius: 4px;
   user-select: none;
   overflow: hidden;
+  touch-action: manipulation;
 }
 
 .chess-2d-row {
@@ -3464,6 +3469,7 @@ body.academy-2d-open .chess-2d-backdrop {
   align-items: center;
   justify-content: center;
   cursor: pointer;
+  touch-action: manipulation;
   transition: background-color 0.12s ease;
 }
 
@@ -4468,13 +4474,45 @@ body.academy-2d-open .chess-2d-backdrop {
     width: 12px;
   }
 
+  .chess-2d-backdrop {
+    padding:
+      max(8px, env(safe-area-inset-top, 0px))
+      max(8px, env(safe-area-inset-right, 0px))
+      max(10px, env(safe-area-inset-bottom, 0px))
+      max(8px, env(safe-area-inset-left, 0px));
+  }
+
+  .chess-2d-container {
+    padding: 10px;
+    border-radius: 12px;
+    max-height: calc(100dvh - 16px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  }
+
+  .chess-2d-header {
+    gap: 8px;
+    margin-bottom: 8px;
+    padding-bottom: 8px;
+  }
+
+  .chess-2d-header-actions {
+    width: 100%;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  .chess-2d-btn {
+    min-height: 34px;
+    padding: 5px 8px;
+    font-size: 11.5px;
+  }
+
   .chess-2d-board-wrapper {
     gap: 6px;
   }
 
   .eval-bar-board2d {
     width: 28px;
-    height: min(78vw, 520px);
+    height: min(80vw, 520px);
   }
 
   .eval-bar-board2d .eval-score-badge {
@@ -4487,8 +4525,8 @@ body.academy-2d-open .chess-2d-backdrop {
   }
 
   .chess-2d-board {
-    width: min(78vw, 520px);
-    height: min(78vw, 520px);
+    width: min(80vw, 520px);
+    height: min(80vw, 520px);
   }
 }
 
@@ -5491,6 +5529,108 @@ body.academy-2d-open .chess-2d-backdrop {
     grid-template-columns: 1fr;
   }
 }
+
+/* =========================================================================
+   PWA Install Button, iOS Guide Modal & Offline Status Banner
+   ========================================================================= */
+
+.pwa-install-btn {
+  border-color: rgba(212, 175, 55, 0.52);
+  background: linear-gradient(135deg, rgba(212, 175, 55, 0.2), rgba(14, 18, 28, 0.92));
+  color: #fde68a;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pwa-install-btn:hover {
+  border-color: var(--gold-bright);
+  background: linear-gradient(135deg, rgba(212, 175, 55, 0.32), rgba(20, 26, 40, 0.95));
+  color: #fff8d6;
+}
+
+.pwa-install-hud {
+  min-height: 32px;
+  padding: 5px 11px;
+  font-size: 0.74rem;
+}
+
+@media (max-width: 768px) {
+  .pwa-install-hud {
+    display: none;
+  }
+}
+
+.pwa-ios-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1500;
+  background: rgba(6, 8, 14, 0.78);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.pwa-ios-modal-card {
+  width: min(360px, 100%);
+  border-radius: 16px;
+  padding: 20px;
+  background: linear-gradient(180deg, rgba(20, 25, 38, 0.98) 0%, rgba(10, 13, 20, 0.99) 100%);
+  border: 1px solid rgba(212, 175, 55, 0.45);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.78);
+}
+
+.pwa-ios-modal-title {
+  margin: 0 0 10px;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--gold-bright);
+}
+
+.pwa-ios-modal-text {
+  margin: 0 0 16px;
+  font-size: 0.86rem;
+  line-height: 1.55;
+  color: #e2e8f0;
+}
+
+.pwa-ios-modal-close {
+  width: 100%;
+  min-height: 40px;
+  justify-content: center;
+}
+
+.pwa-offline-banner {
+  position: fixed;
+  bottom: max(12px, env(safe-area-inset-bottom, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1400;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: rgba(18, 22, 34, 0.94);
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  color: #fde68a;
+  font-size: 0.74rem;
+  font-weight: 600;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65);
+  max-width: calc(100vw - 24px);
+  text-align: center;
+  pointer-events: none;
+}
+
+.pwa-offline-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #f59e0b;
+  flex-shrink: 0;
+}
+
 
 
 
