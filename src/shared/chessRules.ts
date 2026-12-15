@@ -822,9 +822,19 @@ export function parseFenPosition(fen: string = DEFAULT_START_FEN): ChessRulesSta
   if (epField !== '-') {
     const epCoords = squareToCoords(epField);
     if (epCoords) {
+      const expectedEpRank = turn === 'w' ? 2 : 5;
       const pawnR = turn === 'w' ? epCoords.r + 1 : epCoords.r - 1;
+      const originR = turn === 'w' ? epCoords.r - 1 : epCoords.r + 1;
       const enemyColor: PieceColor = turn === 'w' ? 'b' : 'w';
-      if (inBounds(pawnR, epCoords.c) && board[pawnR][epCoords.c]?.type === 'pawn' && board[pawnR][epCoords.c]?.color === enemyColor) {
+      if (
+        epCoords.r === expectedEpRank &&
+        inBounds(pawnR, epCoords.c) &&
+        inBounds(originR, epCoords.c) &&
+        board[epCoords.r][epCoords.c] === null &&
+        board[originR][epCoords.c] === null &&
+        board[pawnR][epCoords.c]?.type === 'pawn' &&
+        board[pawnR][epCoords.c]?.color === enemyColor
+      ) {
         enPassantTarget = {
           r: epCoords.r,
           c: epCoords.c,

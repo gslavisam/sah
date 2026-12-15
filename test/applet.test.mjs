@@ -1816,5 +1816,51 @@ test('PWA manifest, smart caching, mobile touch polish, and default 2D on mobile
   }
 });
 
+test('HMR is disabled, Stockfish FEN/worker errors are guarded, and multi-provider AI fallback proxy is wired', async () => {
+  const { parseFenPosition, validateAndNormalizeFen } = await import('../src/shared/chessRules.ts');
+  const viteConfig = fs.readFileSync(path.join(ROOT, 'vite.config.ts'), 'utf-8');
+  const serverSrc = fs.readFileSync(path.join(ROOT, 'server.ts'), 'utf-8');
+  const sfServiceSrc = fs.readFileSync(path.join(ROOT, 'src/services/stockfishService.ts'), 'utf-8');
+  const geminiServiceSrc = fs.readFileSync(path.join(ROOT, 'src/services/geminiService.ts'), 'utf-8');
+  const envExample = fs.readFileSync(path.join(ROOT, '.env.example'), 'utf-8');
+
+  // 1. Vite HMR disabled to prevent "@vite/client WebSocket closed without opened"
+  assert.ok(viteConfig.includes('hmr: false'));
+  assert.ok(serverSrc.includes('server: { middlewareMode: true, hmr: false }'));
+
+  // 2. Invalid en passant square must be stripped rather than passed to Stockfish
+  const badEpState = parseFenPosition('rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e3 0 1');
+  assert.ok(badEpState);
+  assert.equal(badEpState.enPassantTarget, null);
+  const normalizedBadEp = validateAndNormalizeFen('rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e3 0 1');
+  assert.equal(normalizedBadEp.ok, true);
+  assert.ok(normalizedBadEp.fen?.includes(' w KQkq - '));
+
+  // 3. Stockfish worker hardening
+  assert.ok(sfServiceSrc.includes('normalizeFenForStockfish'));
+  assert.ok(sfServiceSrc.includes('err.preventDefault?.()'));
+  assert.ok(sfServiceSrc.includes('worker.onmessageerror'));
+  assert.ok(sfServiceSrc.includes("line.includes('CRITICAL ERROR')"));
+  assert.ok(sfServiceSrc.includes('Math.max(1320, Math.min(3190'));
+
+  // 4. Multi-provider AI proxy & client status check + .env.example
+  assert.ok(serverSrc.includes("app.get('/api/ai-providers'"));
+  assert.ok(serverSrc.includes("app.post('/api/ai/generate'"));
+  assert.ok(serverSrc.includes('ANTHROPIC_API_KEY'));
+  assert.ok(serverSrc.includes('GROQ_API_KEY'));
+  assert.ok(serverSrc.includes('OPENROUTER_API_KEY'));
+  assert.ok(serverSrc.includes("val === 'haiku'"));
+  assert.ok(serverSrc.includes('https://api.groq.com/openai/v1/chat/completions'));
+  assert.ok(serverSrc.includes('https://openrouter.ai/api/v1/chat/completions'));
+  assert.ok(serverSrc.includes('https://api.anthropic.com/v1/messages'));
+  assert.ok(geminiServiceSrc.includes("fetch('/api/ai-providers'"));
+  assert.ok(envExample.includes('GEMINI_API_KEY='));
+  assert.ok(envExample.includes('ANTHROPIC_API_KEY='));
+  assert.ok(envExample.includes('GROQ_API_KEY='));
+  assert.ok(envExample.includes('OPENROUTER_API_KEY='));
+  assert.ok(envExample.includes('AI_PROVIDER='));
+});
+
+
 
 

@@ -224,8 +224,90 @@ function detachSocketFromCurrentRoom(ws: WebSocket): void {
   socketMeta.set(ws, { roomId: null, color: null, token: null });
 }
 
+type AiProviderId = 'gemini' | 'anthropic' | 'groq' | 'openrouter';
+
+const TEXT_PROVIDER_ORDER: AiProviderId[] = ['gemini', 'anthropic', 'groq', 'openrouter'];
+const VISION_PROVIDER_ORDER: AiProviderId[] = ['gemini', 'anthropic', 'openrouter', 'groq'];
+
+function normalizeAiProviderId(raw: unknown): AiProviderId | null {
+  if (typeof raw !== 'string') return null;
+  const val = raw.trim().toLowerCase();
+  if (val === 'gemini') return 'gemini';
+  if (val === 'anthropic' || val === 'haiku' || val === 'claude') return 'anthropic';
+  if (val === 'groq') return 'groq';
+  if (val === 'openrouter') return 'openrouter';
+  return null;
+}
+
+function getAiProviderApiKey(provider: AiProviderId): string {
+  if (provider === 'gemini') {
+    return (process.env.GEMINI_API_KEY || process.env.API_KEY || '').trim();
+  }
+  if (provider === 'anthropic') {
+    return (process.env.ANTHROPIC_API_KEY || '').trim();
+  }
+  if (provider === 'groq') {
+    return (process.env.GROQ_API_KEY || '').trim();
+  }
+  return (process.env.OPENROUTER_API_KEY || '').trim();
+}
+
+function getAiProviderModel(provider: AiProviderId, forVision = false): string {
+  if (provider === 'gemini') {
+    return forVision ? 'gemini-4-hydrogen' : 'gemini-3.1-flash-lite';
+  }
+  if (provider === 'anthropic') {
+    return (process.env.ANTHROPIC_MODEL || 'claude-haiku-4-5-20251001').trim();
+  }
+  if (provider === 'groq') {
+    if (forVision) {
+      return (process.env.GROQ_VISION_MODEL || '').trim();
+    }
+    return (process.env.GROQ_MODEL || 'llama-3.3-70b-versatile').trim();
+  }
+  if (forVision) {
+    return (
+      process.env.OPENROUTER_VISION_MODEL ||
+      process.env.OPENROUTER_MODEL ||
+      'anthropic/claude-haiku-4.5'
+    ).trim();
+  }
+  return (process.env.OPENROUTER_MODEL || 'meta-llama/llama-3.3-70b-instruct:free').trim();
+}
+
+function getOrderedConfiguredProviders(
+  preferredRaw?: unknown,
+  forVision = false
+): AiProviderId[] {
+  const baseOrder = forVision ? VISION_PROVIDER_ORDER : TEXT_PROVIDER_ORDER;
+  const preferred = normalizeAiProviderId(preferredRaw ?? process.env.AI_PROVIDER);
+  const ordered = preferred
+    ? [preferred, ...baseOrder.filter((p) => p !== preferred)]
+    : [...baseOrder];
+  return ordered.filter((p) => {
+    if (!getAiProviderApiKey(p)) return false;
+    if (forVision && p === 'groq' && !getAiProviderModel('groq', true)) return false;
+    return true;
+  });
+}
+
+function getProviderStatuses() {
+  return TEXT_PROVIDER_ORDER.map((id) => ({
+    id,
+    configured: Boolean(getAiProviderApiKey(id)),
+    model: getAiProviderModel(id, false),
+    vision: id !== 'groq' || Boolean(getAiProviderModel('groq', true)),
+  }));
+}
+
+function stripJsonFences(raw: string): string {
+  const trimmed = raw.trim();
+  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  return fenced ? fenced[1].trim() : trimmed;
+}
+
 function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = (process.env.GEMINI_API_KEY || process.env.API_KEY || '').trim();
+  const apiKey = getAiProviderApiKey('gemini');
   if (!apiKey) return null;
   try {
     return new GoogleGenAI({
@@ -240,6 +322,304 @@ function getGeminiClient(): GoogleGenAI | null {
     console.warn('Gemini server client init error:', err);
     return null;
   }
+}
+
+async function callOpenAICompatibleText(
+  endpoint: string,
+  apiKey: string,
+  model: string,
+  prompt: string,
+  maxOutputTokens: number,
+  timeoutMs: number,
+  jsonMode: boolean,
+  extraHeaders: Record<string, string> = {}
+): Promise<string | null> {
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+      ...extraHeaders,
+    },
+    body: JSON.stringify({
+      model,
+      messages: [{ role: 'user', content: prompt }],
+      temperature: 0.4,
+      max_tokens: maxOutputTokens,
+      ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
+    }),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => `HTTP ${res.status}`);
+    const err = new Error(`Provider HTTP ${res.status}: ${errText}`) as Error & { status?: number };
+    err.status = res.status;
+    throw err;
+  }
+  const data = (await res.json()) as {
+    choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }>;
+  };
+  const content = data?.choices?.[0]?.message?.content;
+  if (typeof content === 'string') return content.trim() || null;
+  if (Array.isArray(content)) {
+    return content.map((part) => part?.text || '').join('').trim() || null;
+  }
+  return null;
+}
+
+async function callAnthropicText(
+  apiKey: string,
+  model: string,
+  prompt: string,
+  maxOutputTokens: number,
+  timeoutMs: number
+): Promise<string | null> {
+  const res = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-api-key': apiKey,
+      'anthropic-version': '2023-06-01',
+    },
+    body: JSON.stringify({
+      model,
+      max_tokens: maxOutputTokens,
+      temperature: 0.4,
+      messages: [{ role: 'user', content: prompt }],
+    }),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => `HTTP ${res.status}`);
+    const err = new Error(`Anthropic HTTP ${res.status}: ${errText}`) as Error & { status?: number };
+    err.status = res.status;
+    throw err;
+  }
+  const data = (await res.json()) as {
+    content?: Array<{ type?: string; text?: string }>;
+  };
+  const text = (data?.content || [])
+    .filter((block) => block?.type === 'text' && typeof block.text === 'string')
+    .map((block) => block.text)
+    .join('')
+    .trim();
+  return text || null;
+}
+
+function getOpenRouterHeaders(): Record<string, string> {
+  const referer =
+    process.env.APP_URL ||
+    (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : 'http://localhost:3000');
+  return {
+    'HTTP-Referer': referer,
+    'X-Title': 'Wizard Chess 3D',
+  };
+}
+
+async function callSingleTextProvider(
+  provider: AiProviderId,
+  prompt: string,
+  maxOutputTokens: number,
+  timeoutMs: number,
+  jsonMode: boolean
+): Promise<string | null> {
+  if (provider === 'gemini') {
+    const client = getGeminiClient();
+    if (!client) throw new Error('Gemini client unavailable');
+    const response = await client.models.generateContent({
+      model: 'gemini-3.1-flash-lite',
+      contents: prompt,
+      config: {
+        maxOutputTokens,
+        ...(jsonMode ? { responseMimeType: 'application/json' } : {}),
+        thinkingConfig: {
+          thinkingLevel: ThinkingLevel.MINIMAL,
+        },
+        abortSignal: AbortSignal.timeout(timeoutMs),
+      },
+    });
+    return response?.text?.trim() || null;
+  }
+
+  if (provider === 'anthropic') {
+    return callAnthropicText(
+      getAiProviderApiKey('anthropic'),
+      getAiProviderModel('anthropic', false),
+      prompt,
+      maxOutputTokens,
+      timeoutMs
+    );
+  }
+
+  if (provider === 'groq') {
+    return callOpenAICompatibleText(
+      'https://api.groq.com/openai/v1/chat/completions',
+      getAiProviderApiKey('groq'),
+      getAiProviderModel('groq', false),
+      prompt,
+      maxOutputTokens,
+      timeoutMs,
+      jsonMode
+    );
+  }
+
+  return callOpenAICompatibleText(
+    'https://openrouter.ai/api/v1/chat/completions',
+    getAiProviderApiKey('openrouter'),
+    getAiProviderModel('openrouter', false),
+    prompt,
+    maxOutputTokens,
+    timeoutMs,
+    jsonMode,
+    getOpenRouterHeaders()
+  );
+}
+
+async function callSingleVisionProvider(
+  provider: AiProviderId,
+  prompt: string,
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp',
+  cleanBase64: string
+): Promise<string | null> {
+  if (provider === 'gemini') {
+    const client = getGeminiClient();
+    if (!client) throw new Error('Gemini client unavailable');
+    const response = await client.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: [
+        {
+          inlineData: {
+            mimeType,
+            data: cleanBase64,
+          },
+        },
+        { text: prompt },
+      ],
+      config: {
+        maxOutputTokens: 450,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            fen: {
+              type: Type.STRING,
+              description: 'Canonical 6-field FEN string ordered rank 8 to rank 1, files a to h.',
+            },
+            turn: {
+              type: Type.STRING,
+              description: 'Side to move: w or b.',
+            },
+            perspective: {
+              type: Type.STRING,
+              description: 'Orientation in image: w (white at bottom) or b (black at bottom).',
+            },
+            confidence: {
+              type: Type.STRING,
+              description: 'Confidence level: high, medium, or low.',
+            },
+            notes: {
+              type: Type.STRING,
+              description: 'Short note in Serbian about detected orientation or uncertainty.',
+            },
+          },
+          required: ['fen', 'turn', 'perspective', 'confidence'],
+        },
+        thinkingConfig: {
+          thinkingLevel: ThinkingLevel.LOW,
+        },
+        abortSignal: AbortSignal.timeout(18000),
+      },
+    });
+    return response?.text?.trim() || null;
+  }
+
+  const jsonPrompt = `${prompt}
+
+Return ONLY a valid JSON object (no markdown fences) with keys: fen, turn ("w" or "b"), perspective ("w" or "b"), confidence ("high"|"medium"|"low"), notes (string in Serbian).`;
+
+  if (provider === 'anthropic') {
+    const res = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': getAiProviderApiKey('anthropic'),
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({
+        model: getAiProviderModel('anthropic', true),
+        max_tokens: 450,
+        temperature: 0.2,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'image',
+                source: {
+                  type: 'base64',
+                  media_type: mimeType,
+                  data: cleanBase64,
+                },
+              },
+              { type: 'text', text: jsonPrompt },
+            ],
+          },
+        ],
+      }),
+      signal: AbortSignal.timeout(18000),
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => `HTTP ${res.status}`);
+      throw new Error(`Anthropic vision HTTP ${res.status}: ${errText}`);
+    }
+    const data = (await res.json()) as {
+      content?: Array<{ type?: string; text?: string }>;
+    };
+    return (
+      (data?.content || [])
+        .filter((b) => b?.type === 'text' && typeof b.text === 'string')
+        .map((b) => b.text)
+        .join('')
+        .trim() || null
+    );
+  }
+
+  const endpoint =
+    provider === 'groq'
+      ? 'https://api.groq.com/openai/v1/chat/completions'
+      : 'https://openrouter.ai/api/v1/chat/completions';
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${getAiProviderApiKey(provider)}`,
+    ...(provider === 'openrouter' ? getOpenRouterHeaders() : {}),
+  };
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      model: getAiProviderModel(provider, true),
+      temperature: 0.2,
+      max_tokens: 450,
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: jsonPrompt },
+            { type: 'image_url', image_url: { url: `data:${mimeType};base64,${cleanBase64}` } },
+          ],
+        },
+      ],
+    }),
+    signal: AbortSignal.timeout(18000),
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => `HTTP ${res.status}`);
+    throw new Error(`${provider} vision HTTP ${res.status}: ${errText}`);
+  }
+  const data = (await res.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  return data?.choices?.[0]?.message?.content?.trim() || null;
 }
 
 async function startServer() {
@@ -427,14 +807,28 @@ async function startServer() {
     res.json(updated);
   });
 
-  app.get('/api/gemini/status', (_req: Request, res: Response) => {
-    const configured = Boolean((process.env.GEMINI_API_KEY || process.env.API_KEY || '').trim());
-    res.json({ configured });
+  app.get('/api/ai-providers', (_req: Request, res: Response) => {
+    const providers = getProviderStatuses();
+    const activeProviders = getOrderedConfiguredProviders(undefined, false);
+    res.json({
+      configured: activeProviders.length > 0,
+      mode: normalizeAiProviderId(process.env.AI_PROVIDER) || 'auto',
+      activeProviders,
+      providers,
+    });
   });
 
-  app.post('/api/gemini/generate', async (req: Request, res: Response) => {
-    const client = getGeminiClient();
-    if (!client) {
+  app.get('/api/gemini/status', (_req: Request, res: Response) => {
+    const activeProviders = getOrderedConfiguredProviders(undefined, false);
+    res.json({
+      configured: activeProviders.length > 0,
+      activeProviders,
+    });
+  });
+
+  const handleAiGenerate = async (req: Request, res: Response) => {
+    const configuredProviders = getOrderedConfiguredProviders(req.body?.provider, false);
+    if (configuredProviders.length === 0) {
       res.json({ text: null, configured: false });
       return;
     }
@@ -452,39 +846,53 @@ async function startServer() {
     const jsonMode = req.body?.jsonMode === true;
     const timeoutMs = maxOutputTokens > 200 ? 11000 : 8000;
 
-    try {
-      const response = await client.models.generateContent({
-        model: 'gemini-3.1-flash-lite',
-        contents: prompt,
-        config: {
+    let lastError: unknown = null;
+    let sawAbort = false;
+    let sawNonAbortError = false;
+
+    for (const provider of configuredProviders) {
+      try {
+        const text = await callSingleTextProvider(
+          provider,
+          prompt,
           maxOutputTokens,
-          ...(jsonMode ? { responseMimeType: 'application/json' } : {}),
-          thinkingConfig: {
-            thinkingLevel: ThinkingLevel.MINIMAL,
-          },
-          abortSignal: AbortSignal.timeout(timeoutMs),
-        },
-      });
-      if (!res.headersSent && !res.writableEnded) {
-        res.json({ text: response?.text?.trim() || null, configured: true });
-      }
-    } catch (err: unknown) {
-      const errName =
-        err && typeof err === 'object' && 'name' in err ? String((err as { name?: unknown }).name) : '';
-      const isAbort = errName === 'AbortError' || errName === 'TimeoutError';
-      if (isAbort) {
-        if (!res.headersSent && !res.writableEnded) {
-          res.json({ text: null, configured: true, timedOut: true });
+          timeoutMs,
+          jsonMode
+        );
+        if (text) {
+          if (!res.headersSent && !res.writableEnded) {
+            res.json({ text, configured: true, provider });
+          }
+          return;
         }
-        return;
-      }
-      console.warn('Gemini server generateContent error:', err);
-      const message = err instanceof Error ? err.message : 'Gemini request failed';
-      if (!res.headersSent && !res.writableEnded) {
-        res.status(502).json({ text: null, configured: true, error: message });
+      } catch (err: unknown) {
+        lastError = err;
+        const errName =
+          err && typeof err === 'object' && 'name' in err ? String((err as { name?: unknown }).name) : '';
+        if (errName === 'AbortError' || errName === 'TimeoutError') {
+          sawAbort = true;
+        } else {
+          sawNonAbortError = true;
+        }
+        console.warn(`AI provider "${provider}" failed, trying fallback:`, err);
       }
     }
-  });
+
+    if (sawAbort && !sawNonAbortError) {
+      if (!res.headersSent && !res.writableEnded) {
+        res.json({ text: null, configured: true, timedOut: true });
+      }
+      return;
+    }
+
+    const message = lastError instanceof Error ? lastError.message : 'All AI providers failed';
+    if (!res.headersSent && !res.writableEnded) {
+      res.status(502).json({ text: null, configured: true, error: message });
+    }
+  };
+
+  app.post('/api/gemini/generate', handleAiGenerate);
+  app.post('/api/ai/generate', handleAiGenerate);
 
   app.post('/api/gemini/board-from-image', async (req: Request, res: Response) => {
     const rawImage = typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64.trim() : '';
@@ -513,12 +921,12 @@ async function startServer() {
       return;
     }
 
-    const client = getGeminiClient();
-    if (!client) {
+    const visionProviders = getOrderedConfiguredProviders(req.body?.provider, true);
+    if (visionProviders.length === 0) {
       res.status(503).json({
         ok: false,
         configured: false,
-        error: 'Gemini API ključ nije podešen na serveru, pa prepoznavanje slike nije dostupno.',
+        error: 'Nije podešen nijedan AI ključ sa podrškom za slike (Gemini, Anthropic ili OpenRouter).',
       });
       return;
     }
@@ -542,152 +950,38 @@ Rules:
 6. Keep castling rights conservative (include K/Q/k/q only if king and matching rook sit on original e1/a1/h1/e8/a8/h8 squares, else "-").
 7. Set "notes" in Serbian (1 short sentence) noting anything useful (e.g. orientation detected or if anything is slightly blurry).`;
 
-    try {
-      const response = await client.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: [
-          {
-            inlineData: {
-              mimeType,
-              data: cleanBase64,
-            },
-          },
-          { text: prompt },
-        ],
-        config: {
-          maxOutputTokens: 450,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              fen: {
-                type: Type.STRING,
-                description: 'Canonical 6-field FEN string ordered rank 8 to rank 1, files a to h.',
-              },
-              turn: {
-                type: Type.STRING,
-                description: 'Side to move: w or b.',
-              },
-              perspective: {
-                type: Type.STRING,
-                description: 'Orientation in image: w (white at bottom) or b (black at bottom).',
-              },
-              confidence: {
-                type: Type.STRING,
-                description: 'Confidence level: high, medium, or low.',
-              },
-              notes: {
-                type: Type.STRING,
-                description: 'Short note in Serbian about detected orientation or uncertainty.',
-              },
-            },
-            required: ['fen', 'turn', 'perspective', 'confidence'],
-          },
-          thinkingConfig: {
-            thinkingLevel: ThinkingLevel.LOW,
-          },
-          abortSignal: AbortSignal.timeout(18000),
-        },
-      });
+    let rawText: string | null = null;
+    let lastError: unknown = null;
+    let sawAbort = false;
+    let sawNonAbortError = false;
 
-      const rawText = response?.text?.trim();
-      if (!rawText) {
-        if (!res.headersSent && !res.writableEnded) {
-          res.status(502).json({
-            ok: false,
-            configured: true,
-            error: 'AI servis nije vratio odgovor za poslatu sliku.',
-          });
-        }
-        return;
-      }
-
-      let parsedPayload: {
-        fen?: string;
-        turn?: string;
-        perspective?: string;
-        confidence?: string;
-        notes?: string;
-      };
+    for (const provider of visionProviders) {
       try {
-        parsedPayload = JSON.parse(rawText);
-      } catch {
-        if (!res.headersSent && !res.writableEnded) {
-          res.status(422).json({
-            ok: false,
-            configured: true,
-            error: 'AI odgovor nije mogao da se protumači kao validan FEN zapis.',
-          });
+        const candidate = await callSingleVisionProvider(
+          provider,
+          prompt,
+          mimeType as 'image/png' | 'image/jpeg' | 'image/webp',
+          cleanBase64
+        );
+        if (candidate) {
+          rawText = candidate;
+          break;
         }
-        return;
-      }
-
-      const rawFen = typeof parsedPayload.fen === 'string' ? parsedPayload.fen.trim() : '';
-      const aiTurn: PieceColor =
-        turnHint !== 'auto'
-          ? turnHint
-          : parsedPayload.turn === 'b'
-            ? 'b'
-            : 'w';
-
-      let validation = validateAndNormalizeFen(rawFen, aiTurn);
-      let adjustedTurnNote = '';
-      if (!validation.ok && validation.opponentInCheck && turnHint === 'auto') {
-        const flippedTurn: PieceColor = aiTurn === 'w' ? 'b' : 'w';
-        const flippedValidation = validateAndNormalizeFen(rawFen, flippedTurn);
-        if (flippedValidation.ok) {
-          validation = flippedValidation;
-          adjustedTurnNote =
-            flippedTurn === 'w'
-              ? ' Automatski podešeno da je Beli na potezu jer je pod šahom.'
-              : ' Automatski podešeno da je Crni na potezu jer je pod šahom.';
+      } catch (err: unknown) {
+        lastError = err;
+        const errName =
+          err && typeof err === 'object' && 'name' in err ? String((err as { name?: unknown }).name) : '';
+        if (errName === 'AbortError' || errName === 'TimeoutError') {
+          sawAbort = true;
+        } else {
+          sawNonAbortError = true;
         }
+        console.warn(`Vision AI provider "${provider}" failed, trying fallback:`, err);
       }
+    }
 
-      if (!validation.ok || !validation.fen || !validation.state) {
-        if (!res.headersSent && !res.writableEnded) {
-          res.status(422).json({
-            ok: false,
-            configured: true,
-            error:
-              validation.error ||
-              'Slika nije mogla pouzdano da se pretvori u šahovsku poziciju. Pokušaj sa jasnijim isečkom table.',
-            rawFen,
-          });
-        }
-        return;
-      }
-
-      const confidence =
-        parsedPayload.confidence === 'high' ||
-        parsedPayload.confidence === 'medium' ||
-        parsedPayload.confidence === 'low'
-          ? parsedPayload.confidence
-          : 'medium';
-      const perspective =
-        parsedPayload.perspective === 'b' || parsedPayload.perspective === 'w'
-          ? parsedPayload.perspective
-          : perspectiveHint === 'b'
-            ? 'b'
-            : 'w';
-      const notes = `${typeof parsedPayload.notes === 'string' ? parsedPayload.notes.trim() : ''}${adjustedTurnNote}`.trim();
-
-      if (!res.headersSent && !res.writableEnded) {
-        res.json({
-          ok: true,
-          configured: true,
-          fen: validation.fen,
-          turn: validation.state.currentTurn,
-          perspective,
-          confidence,
-          notes,
-        });
-      }
-    } catch (err: unknown) {
-      const errName =
-        err && typeof err === 'object' && 'name' in err ? String((err as { name?: unknown }).name) : '';
-      const isAbort = errName === 'AbortError' || errName === 'TimeoutError';
-      if (isAbort) {
+    if (!rawText) {
+      if (sawAbort && !sawNonAbortError) {
         if (!res.headersSent && !res.writableEnded) {
           res.status(504).json({
             ok: false,
@@ -697,18 +991,110 @@ Rules:
         }
         return;
       }
-      console.warn('Gemini board-from-image error:', err);
-      const message = err instanceof Error ? err.message : 'Obrada slike nije uspela.';
-      if (!res.headersSent && !res.writableEnded) {
-        res.status(502).json({ ok: false, configured: true, error: message });
+      if (lastError) {
+        const message = lastError instanceof Error ? lastError.message : 'Obrada slike nije uspela.';
+        if (!res.headersSent && !res.writableEnded) {
+          res.status(502).json({ ok: false, configured: true, error: message });
+        }
+        return;
       }
+      if (!res.headersSent && !res.writableEnded) {
+        res.status(502).json({
+          ok: false,
+          configured: true,
+          error: 'AI servis nije vratio odgovor za poslatu sliku.',
+        });
+      }
+      return;
+    }
+
+    let parsedPayload: {
+      fen?: string;
+      turn?: string;
+      perspective?: string;
+      confidence?: string;
+      notes?: string;
+    };
+    try {
+      parsedPayload = JSON.parse(stripJsonFences(rawText));
+    } catch {
+      if (!res.headersSent && !res.writableEnded) {
+        res.status(422).json({
+          ok: false,
+          configured: true,
+          error: 'AI odgovor nije mogao da se protumači kao validan FEN zapis.',
+        });
+      }
+      return;
+    }
+
+    const rawFen = typeof parsedPayload.fen === 'string' ? parsedPayload.fen.trim() : '';
+    const aiTurn: PieceColor =
+      turnHint !== 'auto'
+        ? turnHint
+        : parsedPayload.turn === 'b'
+          ? 'b'
+          : 'w';
+
+    let validation = validateAndNormalizeFen(rawFen, aiTurn);
+    let adjustedTurnNote = '';
+    if (!validation.ok && validation.opponentInCheck && turnHint === 'auto') {
+      const flippedTurn: PieceColor = aiTurn === 'w' ? 'b' : 'w';
+      const flippedValidation = validateAndNormalizeFen(rawFen, flippedTurn);
+      if (flippedValidation.ok) {
+        validation = flippedValidation;
+        adjustedTurnNote =
+          flippedTurn === 'w'
+            ? ' Automatski podešeno da je Beli na potezu jer je pod šahom.'
+            : ' Automatski podešeno da je Crni na potezu jer je pod šahom.';
+      }
+    }
+
+    if (!validation.ok || !validation.fen || !validation.state) {
+      if (!res.headersSent && !res.writableEnded) {
+        res.status(422).json({
+          ok: false,
+          configured: true,
+          error:
+            validation.error ||
+            'Slika nije mogla pouzdano da se pretvori u šahovsku poziciju. Pokušaj sa jasnijim isečkom table.',
+          rawFen,
+        });
+      }
+      return;
+    }
+
+    const confidence =
+      parsedPayload.confidence === 'high' ||
+      parsedPayload.confidence === 'medium' ||
+      parsedPayload.confidence === 'low'
+        ? parsedPayload.confidence
+        : 'medium';
+    const perspective =
+      parsedPayload.perspective === 'b' || parsedPayload.perspective === 'w'
+        ? parsedPayload.perspective
+        : perspectiveHint === 'b'
+          ? 'b'
+          : 'w';
+    const notes = `${typeof parsedPayload.notes === 'string' ? parsedPayload.notes.trim() : ''}${adjustedTurnNote}`.trim();
+
+    if (!res.headersSent && !res.writableEnded) {
+      res.json({
+        ok: true,
+        configured: true,
+        fen: validation.fen,
+        turn: validation.state.currentTurn,
+        perspective,
+        confidence,
+        notes,
+      });
     }
   });
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);

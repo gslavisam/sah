@@ -268,15 +268,23 @@ class GeminiService {
       return this.serverConfigured;
     }
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 2000);
+    const timeoutId = setTimeout(() => controller.abort(), 2500);
     try {
-      const res = await fetch('/api/gemini/status', { signal: controller.signal });
+      let res = await fetch('/api/ai-providers', { signal: controller.signal });
+      if (!res.ok) {
+        res = await fetch('/api/gemini/status', { signal: controller.signal });
+      }
       if (!res.ok) {
         this.serverConfigured = false;
         return false;
       }
-      const data = (await res.json()) as { configured?: boolean };
-      this.serverConfigured = Boolean(data?.configured);
+      const data = (await res.json()) as {
+        configured?: boolean;
+        activeProviders?: string[];
+      };
+      this.serverConfigured = Boolean(
+        data?.configured || (Array.isArray(data?.activeProviders) && data.activeProviders.length > 0)
+      );
       return this.serverConfigured;
     } catch {
       return false;

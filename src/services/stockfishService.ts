@@ -5,6 +5,7 @@ import {
   getStockfishEloProfile,
   normalizeScoreToWhite,
   parseUciMove,
+  validateAndNormalizeFen,
 } from '../shared/chessRules.ts';
 
 const STOCKFISH_WORKER_URL = '/stockfish/stockfish-19-lite-single.js';
@@ -56,6 +57,12 @@ interface QueuedSearchJob {
 function getFenSideToMove(fen: string): PieceColor {
   const parts = fen.trim().split(/\s+/);
   return parts[1] === 'b' ? 'b' : 'w';
+}
+
+function normalizeFenForStockfish(fen: string): string | null {
+  const validated = validateAndNormalizeFen(fen);
+  if (!validated.ok || !validated.fen) return null;
+  return validated.fen;
 }
 
 function scoreFromSideToCp(scoreType: 'cp' | 'mate', rawValue: number): number {
@@ -246,8 +253,17 @@ class StockfishService {
         };
 
         worker.onerror = (err) => {
+          err.preventDefault?.();
           if (gen !== this.initGeneration) return;
-          console.warn('Stockfish worker error; using local fallback:', err);
+          console.warn('Stockfish worker error; using local fallback:', err?.message || err);
+          recordInitFailure();
+          this.cleanupWorker();
+          finish(false);
+        };
+
+        worker.onmessageerror = (err) => {
+          err.preventDefault?.();
+          if (gen !== this.initGeneration) return;
           recordInitFailure();
           this.cleanupWorker();
           finish(false);
@@ -339,6 +355,12 @@ class StockfishService {
 
     const job = this.activeJob;
     if (!job) return;
+
+    if (line.includes('CRITICAL ERROR')) {
+      console.warn('Stockfish engine rejected position; resetting worker:', line);
+      this.cleanupWorker();
+      return;
+    }
 
     if (line.startsWith('info ')) {
       const parsed = parseInfoLine(line, job.sideToMove);
@@ -503,12 +525,14 @@ class StockfishService {
 
   public async evaluatePosition(fen: string, movetimeMs = 120): Promise<StockfishEval | null> {
     if (!fen || !this.isSupportedEnvironment()) return null;
+    const safeFen = normalizeFenForStockfish(fen);
+    if (!safeFen) return null;
     const outcome = await this.enqueueSearch(
-      fen,
+      safeFen,
       [
         'setoption name MultiPV value 1',
         'setoption name UCI_LimitStrength value false',
-        `position fen ${fen}`,
+        `position fen ${safeFen}`,
         `go movetime ${Math.max(40, Math.round(movetimeMs))}`,
       ],
       Math.max(2000, movetimeMs + 1600)
@@ -518,12 +542,14 @@ class StockfishService {
 
   public async getHintMove(fen: string, movetimeMs = 240): Promise<StockfishHintResult | null> {
     if (!fen || !this.isSupportedEnvironment()) return null;
+    const safeFen = normalizeFenForStockfish(fen);
+    if (!safeFen) return null;
     const outcome = await this.enqueueSearch(
-      fen,
+      safeFen,
       [
         'setoption name MultiPV value 1',
         'setoption name UCI_LimitStrength value false',
-        `position fen ${fen}`,
+        `position fen ${safeFen}`,
         `go movetime ${Math.max(80, Math.round(movetimeMs))}`,
       ],
       Math.max(2500, movetimeMs + 1800)
@@ -543,25 +569,28 @@ class StockfishService {
     difficulty: string
   ): Promise<StockfishBotMoveResult | null> {
     if (!fen || !this.isSupportedEnvironment()) return null;
+    const safeFen = normalizeFenForStockfish(fen);
+    if (!safeFen) return null;
     const profile = getStockfishEloProfile(personaId, difficulty);
+    const clampedUciElo = Math.max(1320, Math.min(3190, Math.round(profile.uciElo)));
     const commands =
       profile.mode === 'multipv'
         ? [
             'setoption name UCI_LimitStrength value false',
             `setoption name MultiPV value ${profile.multiPv}`,
-            `position fen ${fen}`,
+            `position fen ${safeFen}`,
             `go depth ${profile.depth ?? 3}`,
           ]
         : [
             'setoption name MultiPV value 1',
             'setoption name UCI_LimitStrength value true',
-            `setoption name UCI_Elo value ${profile.uciElo}`,
-            `position fen ${fen}`,
+            `setoption name UCI_Elo value ${clampedUciElo}`,
+            `position fen ${safeFen}`,
             `go movetime ${profile.movetimeMs}`,
           ];
 
     const outcome = await this.enqueueSearch(
-      fen,
+      safeFen,
       commands,
       Math.max(2500, profile.movetimeMs + 1800)
     );
