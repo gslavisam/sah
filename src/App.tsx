@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Analytics } from '@vercel/analytics/react';
 import { initWizardChess } from './wizardChessEngine.js';
 import { PersonaSelector } from './components/PersonaSelector';
 import { AIBubble } from './components/AIBubble';
@@ -3199,6 +3200,7 @@ export default function App() {
       ) : null}
 
       <OfflineIndicator />
+      <Analytics />
     </>
   );
 }
